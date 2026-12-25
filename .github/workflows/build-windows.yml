@@ -3,10 +3,12 @@ name: Build iTyc-cs2 (Windows)
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -14,6 +16,26 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout cs2-dumper dependency
+        uses: actions/checkout@v4
+        with:
+          repository: a2x/cs2-dumper
+          ref: 1ad41d1083489663dfba419a0ca06cb2f9e27e96
+          path: upstream/cs2-dumper
+          persist-credentials: false
+
+      - name: Build cs2-dumper (Windows x64)
+        working-directory: upstream/cs2-dumper
+        shell: pwsh
+        run: |
+          rustup show active-toolchain
+          cargo generate-lockfile
+          if ($LASTEXITCODE -ne 0) { throw "Dependency lock generation failed" }
+          cargo build --release --locked --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "Dependency build failed" }
 
       - name: Configure CMake
         working-directory: cs2ext
@@ -32,6 +54,18 @@ jobs:
           if (Test-Path "cs2ext/icons") {
             Copy-Item "cs2ext/icons" "$out/icons" -Recurse -Force
           }
+          Copy-Item "upstream/cs2-dumper/target/x86_64-pc-windows-msvc/release/cs2-dumper.exe" $out -Force
+          $notices = Join-Path $out "third-party/cs2-dumper"
+          New-Item -ItemType Directory -Force -Path $notices | Out-Null
+          Copy-Item "upstream/cs2-dumper/LICENSE" $notices -Force
+          Copy-Item "upstream/cs2-dumper/Cargo.lock" $notices -Force
+          "a2x/cs2-dumper@1ad41d1083489663dfba419a0ca06cb2f9e27e96" | Set-Content (Join-Path $notices "SOURCE.txt")
+          foreach ($file in @("iTyc-cs2.exe", "cs2-dumper.exe", "third-party/cs2-dumper/LICENSE")) {
+            $path = Join-Path $out $file
+            if (!(Test-Path $path -PathType Leaf) -or (Get-Item $path).Length -eq 0) {
+              throw "Missing or empty package file: $file"
+            }
+          }
           Get-ChildItem $out -Recurse | Format-Table FullName, Length
 
       - name: Upload artifact
@@ -41,14 +75,25 @@ jobs:
           path: dist/iTyc-cs2
           if-no-files-found: error
 
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified package
+        uses: actions/download-artifact@v4
+        with:
+          name: iTyc-cs2-windows-x64
+          path: dist/iTyc-cs2
+
       - name: Create zip
-        if: github.ref == 'refs/heads/main'
         shell: pwsh
         run: |
           Compress-Archive -Path "dist/iTyc-cs2\*" -DestinationPath "iTyc-cs2-windows-x64.zip" -Force
 
       - name: Publish GitHub Release
-        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
@@ -57,6 +102,7 @@ jobs:
             自动构建产物（含雷达下方名字/位置/血量/距离列表等当前 `main` 功能）。
 
             下载 `iTyc-cs2-windows-x64.zip`，解压后运行 `iTyc-cs2.exe`。
+            发布包内含现有自动偏移量流程所需的 cs2-dumper 及上游许可证和源码版本记录。
             启动时建议选模式 1 (WinAPI)。`kdmapper.exe` 不在此包内。
           files: iTyc-cs2-windows-x64.zip
           generate_release_notes: false
